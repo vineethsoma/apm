@@ -14,6 +14,13 @@ from ..utils.console import _rich_success, _rich_error, _rich_info, _rich_warnin
 from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.apm_resolver import APMDependencyResolver
 
+# Import integration components
+from ..integration.prompt_integrator import PromptIntegrator
+from ..integration.agent_integrator import AgentIntegrator
+from ..integration.skill_integrator import SkillIntegrator
+from ..integration.command_integrator import CommandIntegrator
+from ..core.target_detection import detect_target, should_integrate_vscode, should_integrate_claude
+
 
 
 @click.group(help="Manage APM package dependencies")
@@ -561,6 +568,79 @@ def _get_detailed_context_counts(package_path: Path) -> Dict[str, int]:
     return counts
 
 
+def _integrate_updated_package(package_info, project_root: Path):
+    """Re-integrate primitives after package update.
+    
+    Args:
+        package_info: PackageInfo from downloader
+        project_root: Project root directory
+    """
+    try:
+        # Load apm.yml to get target configuration
+        apm_yml_path = project_root / "apm.yml"
+        if not apm_yml_path.exists():
+            return
+            
+        apm_package = APMPackage.from_apm_yml(apm_yml_path)
+        config_target = apm_package.target
+        
+        # Detect integration targets
+        detected_target, _ = detect_target(
+            project_root=project_root,
+            explicit_target=None,
+            config_target=config_target,
+        )
+        
+        integrate_vscode = should_integrate_vscode(detected_target)
+        integrate_claude = should_integrate_claude(detected_target)
+        
+        # Initialize integrators
+        prompt_integrator = PromptIntegrator()
+        agent_integrator = AgentIntegrator()
+        skill_integrator = SkillIntegrator()
+        command_integrator = CommandIntegrator()
+        
+        # VSCode integration (prompts + agents)
+        if integrate_vscode:
+            # Integrate prompts
+            prompt_result = prompt_integrator.integrate_package_prompts(
+                package_info, project_root
+            )
+            if prompt_result.files_integrated > 0 or prompt_result.files_updated > 0:
+                _rich_info(
+                    f"  └─ {prompt_result.files_integrated + prompt_result.files_updated} prompts integrated/updated → .github/prompts/"
+                )
+            
+            # Integrate agents
+            agent_result = agent_integrator.integrate_package_agents(
+                package_info, project_root
+            )
+            if agent_result.files_integrated > 0 or agent_result.files_updated > 0:
+                _rich_info(
+                    f"  └─ {agent_result.files_integrated + agent_result.files_updated} agents integrated/updated → .github/agents/"
+                )
+        
+        # Skill integration (works for both VSCode and Claude)
+        if integrate_vscode or integrate_claude:
+            skill_result = skill_integrator.integrate_package_skill(
+                package_info, project_root
+            )
+            if skill_result.skill_created:
+                _rich_info(f"  └─ Skill integrated → .github/skills/")
+        
+        # Claude-specific integration (commands)
+        if integrate_claude:
+            command_result = command_integrator.integrate_package_commands(
+                package_info, project_root
+            )
+            if command_result.files_integrated > 0 or command_result.files_updated > 0:
+                _rich_info(
+                    f"  └─ {command_result.files_integrated + command_result.files_updated} commands integrated/updated → .claude/commands/"
+                )
+    except Exception as e:
+        _rich_warning(f"  ⚠ Failed to integrate primitives: {e}")
+
+
 def _get_package_display_info(package_path: Path) -> Dict[str, str]:
     """Get package display information."""
     try:
@@ -674,6 +754,9 @@ def _update_single_package(package_name: str, project_deps: List, apm_modules_pa
         
         _rich_success(f"✅ Updated {target_dep.repo_url}")
         
+        # Re-integrate prompts and agents after update
+        _integrate_updated_package(package_info, Path.cwd())
+        
     except Exception as e:
         _rich_error(f"Failed to update {package_name}: {e}")
 
@@ -688,6 +771,7 @@ def _update_all_packages(project_deps: List, apm_modules_path: Path):
     
     downloader = GitHubPackageDownloader()
     updated_count = 0
+    project_root = Path.cwd()
     
     for dep in project_deps:
         # Determine package directory using namespaced structure
@@ -716,6 +800,9 @@ def _update_all_packages(project_deps: List, apm_modules_path: Path):
             package_info = downloader.download_package(str(dep), package_dir)
             updated_count += 1
             _rich_success(f"  ✅ {dep.repo_url}")
+            
+            # Re-integrate prompts and agents after update
+            _integrate_updated_package(package_info, project_root)
             
         except Exception as e:
             _rich_error(f"  ❌ Failed to update {dep.repo_url}: {e}")
