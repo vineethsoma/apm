@@ -584,22 +584,6 @@ def _integrate_updated_package(package_info, project_root: Path):
         apm_package = APMPackage.from_apm_yml(apm_yml_path)
         config_target = apm_package.target
         
-        # Adjust package_info for sub-path dependencies
-        # If dependency is owner/repo/path/to/subpackage, only integrate from subpackage
-        dep_ref = package_info.dependency_ref
-        if dep_ref and dep_ref.repo_url:
-            # Count path segments: owner/repo/sub/path
-            path_parts = dep_ref.repo_url.split('/')
-            # If more than 2 parts (owner/repo), it's a sub-path dependency
-            if len(path_parts) > 2:
-                sub_path = '/'.join(path_parts[2:])
-                adjusted_path = package_info.install_path / sub_path
-                if adjusted_path.exists():
-                    # Create adjusted package_info pointing to sub-path
-                    from copy import copy
-                    package_info = copy(package_info)
-                    package_info.install_path = adjusted_path
-        
         # Detect integration targets
         detected_target, _ = detect_target(
             project_root=project_root,
